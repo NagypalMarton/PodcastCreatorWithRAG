@@ -1,0 +1,139 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: podcast-creator
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podcast-creator-app
+  namespace: podcast-creator
+  labels:
+    app: podcast-creator
+    version: v1
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: podcast-creator
+  template:
+    metadata:
+      labels:
+        app: podcast-creator
+    spec:
+      containers:
+      - name: podcast-creator
+        image: podcast-creator:latest
+        imagePullPolicy: Never  # Local image
+        ports:
+        - name: http
+          containerPort: 8000
+          protocol: TCP
+        
+        env:
+        - name: LOG_LEVEL
+          valueFrom:
+            configMapKeyRef:
+              name: podcast-config
+              key: log_level
+        - name: HUGGINGFACE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: podcast-secrets
+              key: huggingface_token
+        - name: MINISTRAL_MODEL
+          valueFrom:
+            configMapKeyRef:
+              name: podcast-config
+              key: ministral_model
+        - name: KUGELAUDIO_MODEL
+          valueFrom:
+            configMapKeyRef:
+              name: podcast-config
+              key: kugelaudio_model
+        
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "2"
+            nvidia.com/gpu: "1"
+          limits:
+            memory: "4Gi"
+            cpu: "4"
+            nvidia.com/gpu: "1"
+        
+        volumeMounts:
+        - name: uploads
+          mountPath: /app/uploads
+        - name: outputs
+          mountPath: /app/outputs
+        - name: logs
+          mountPath: /app/logs
+        - name: huggingface-cache
+          mountPath: /root/.cache/huggingface
+        
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 40
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 20
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 2
+      
+      # GPU node affinity
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: nvidia.com/gpu
+                operator: Exists
+      
+      # Tolerations for GPU nodes
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      
+      volumes:
+      - name: uploads
+        persistentVolumeClaim:
+          claimName: podcast-uploads-pvc
+      - name: outputs
+        persistentVolumeClaim:
+          claimName: podcast-outputs-pvc
+      - name: logs
+        persistentVolumeClaim:
+          claimName: podcast-logs-pvc
+      - name: huggingface-cache
+        persistentVolumeClaim:
+          claimName: podcast-models-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: podcast-creator-service
+  namespace: podcast-creator
+  labels:
+    app: podcast-creator
+spec:
+  type: LoadBalancer
+  selector:
+    app: podcast-creator
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
